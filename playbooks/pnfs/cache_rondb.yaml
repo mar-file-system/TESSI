@@ -1,0 +1,41 @@
+---
+# Shared by gold installation and monolithic configuration. The NFS mount must
+# already exist at the same path on every MDS, writable by the SSH login user.
+- name: Resolve the shared RonDB archive path
+  ansible.builtin.set_fact:
+    pnfs_rondb_cache_file: >-
+      {{ nfs_cache_dir | regex_replace('/+$', '') }}/rondb/{{ system.rondb_url | hash('sha256') }}/{{ system.rondb_url | urlsplit('path') | basename }}
+
+- name: Populate the shared RonDB cache from one MDS
+  run_once: true
+  delegate_to: "{{ groups['mds'] | first }}"
+  become: false
+  block:
+    - name: Require an absolute shared cache directory and an archive filename
+      ansible.builtin.assert:
+        that:
+          - nfs_cache_dir is match('^/')
+          - system.rondb_url | urlsplit('path') | basename | length > 0
+
+    - name: Create the RonDB cache directory
+      ansible.builtin.file:
+        path: "{{ pnfs_rondb_cache_file | dirname }}"
+        state: directory
+        mode: '0755'
+
+    - name: Check for a complete cached RonDB archive
+      ansible.builtin.stat:
+        path: "{{ pnfs_rondb_cache_file }}"
+        get_checksum: false
+      register: pnfs_rondb_cached_archive
+
+    # get_url uses a temporary download and atomic rename. Never expose a
+    # partial archive under the cache filename. URL hash avoids name collisions.
+    - name: Fetch the missing RonDB archive into the shared cache
+      when: not pnfs_rondb_cached_archive.stat.exists
+      ansible.builtin.get_url:
+        url: "{{ system.rondb_url }}"
+        dest: "{{ pnfs_rondb_cache_file }}"
+        force: false
+        timeout: 300
+        mode: '0644'
